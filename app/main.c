@@ -42,6 +42,26 @@ static unsigned long g_in, g_out, g_wait;
 
 static char g_logfile[256];
 
+/* AuroraOS's Wi-Fi core sends a frame to the chip with one SDIO CMD53 in byte
+ * mode, whose length field holds at most 512 bytes (wifi_cmd53 in
+ * src/os/WiFi11.c), so a TCP segment of more than about 442 bytes of data
+ * never leaves the console. Until the OS sends big frames in block mode, hand
+ * the socket at most SAFE_SEGMENT bytes, and only once everything before has
+ * been acknowledged: each write then goes out as one small segment.
+ * wifi_tcp_tx_room() is the runtime's (src/os/WiFiTcp.c); the ring is
+ * WIFI_TCP_TX bytes. */
+#define SAFE_SEGMENT 440u
+#define WIFI_TCP_TX_SIZE 0x4000u
+extern uint32_t wifi_tcp_tx_room(void);
+
+static ssize_t send_small(int fd, const uint8_t *p, size_t n) {
+  if (wifi_tcp_tx_room() != WIFI_TCP_TX_SIZE) {
+    errno = EAGAIN; /* earlier bytes not yet acknowledged */
+    return -1;
+  }
+  return send(fd, p, n > SAFE_SEGMENT ? SAFE_SEGMENT : n, 0);
+}
+
 static void log_line(void *ud, const char *line) {
   (void)ud;
   if (g_logfile[0]) {
@@ -277,7 +297,7 @@ int main(void) {
         size_t outn;
         const uint8_t *o = ssh_session_output(s, &outn);
         if (outn) {
-          ssize_t n = send(fd, o, outn, 0);
+          ssize_t n = send_small(fd, o, outn);
           if (n > 0) { g_out += (unsigned long)n; ssh_session_sent(s, (size_t)n); moved = 1; }
           else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             applog("send failed: %s (%d)", strerror(errno), errno);

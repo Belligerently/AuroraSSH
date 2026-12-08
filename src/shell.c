@@ -496,7 +496,7 @@ static int cmd_diag(Chan *c, Shell *sh, int argc, char **argv) {
     if (len > (int)sizeof(line) - 1) len = (int)sizeof(line) - 1;
     line[len - 1] = '\n';
     if (done + len > n) { len = (int)(n - done); if (len > 1) line[len - 1] = '\n'; }
-    chan_write(c, line, (size_t)len); /* raw: exactly N bytes on the wire */
+    out(c, line, (size_t)len); /* N bytes, or more on a terminal (CR LF) */
     done += len;
   }
   return 0;
