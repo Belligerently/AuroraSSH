@@ -99,11 +99,16 @@ ssh -p 2222 localhost
 
 ## Not done yet / not checked
 
-- **Early testing on a 3DS.** The app builds with devkitARM, starts, makes
-  its host key and accepts logins. Known issue: in the interactive shell,
-  commands with longer output (such as `help`) may show nothing; this is
-  being looked into. The protocol code is tested against OpenSSH on a Mac,
+- **Works on an Old 3DS** (0.1.2): logins, the shell, SFTP uploads and
+  downloads. The protocol code is also tested against OpenSSH on a Mac,
   including under AddressSanitizer/UBSan and a fuzz pass with garbage input.
+- **Downloads from the 3DS are slow (about 8 KB/s).** AuroraOS's Wi-Fi core
+  cannot send a frame over 512 bytes: `wifi_cmd53` in `src/os/WiFi11.c`
+  writes it in SDIO byte mode, whose length field is 9 bits. AuroraSSH works
+  around it by sending 440 bytes at a time and waiting for each to be
+  acknowledged. Uploads to the 3DS are not affected (about 50 KB/s). Once
+  AuroraOS sends big frames in block mode, the workaround in `app/main.c`
+  (`send_small`) can go.
 - **AuroraOS socket support:** the AuroraOS README says the sockets have only
   been tested on a PC so far. Listening needs ARM11 core 127 or later.
 - **Speed:** the app runs on the ARM9 (134 MHz), so a login takes a noticeable
