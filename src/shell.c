@@ -482,6 +482,26 @@ static int cmd_exit(Chan *c, Shell *sh, int argc, char **argv) {
 
 static int cmd_help(Chan *c, Shell *sh, int argc, char **argv);
 
+/* diag N: N bytes of numbered lines, to find what reply size the network
+ * stops carrying. */
+static int cmd_diag(Chan *c, Shell *sh, int argc, char **argv) {
+  (void)sh;
+  long n = argc > 1 ? strtol(argv[1], NULL, 10) : 1000;
+  if (n < 1 || n > 1000000) { err(c, "diag", NULL, "usage: diag BYTES (1..1000000)"); return 1; }
+  char line[64];
+  long done = 0, row = 0;
+  while (done < n) {
+    int len = snprintf(line, sizeof(line), "%06ld %s\n", row++,
+                       "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012");
+    if (len > (int)sizeof(line) - 1) len = (int)sizeof(line) - 1;
+    line[len - 1] = '\n';
+    if (done + len > n) { len = (int)(n - done); if (len > 1) line[len - 1] = '\n'; }
+    chan_write(c, line, (size_t)len); /* raw: exactly N bytes on the wire */
+    done += len;
+  }
+  return 0;
+}
+
 static const struct {
   const char *name;
   CmdFn fn;
@@ -507,6 +527,7 @@ static const struct {
     {"reboot", cmd_power, "reboot                restart the console"},
     {"poweroff", cmd_power, "poweroff              turn the console off"},
     {"exit", cmd_exit, "exit                  log out"},
+    {"diag", cmd_diag, "diag [BYTES]          print test lines (network check)"},
     {"help", cmd_help, "help                  this list"},
 };
 

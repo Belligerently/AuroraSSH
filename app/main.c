@@ -35,6 +35,10 @@ static int g_log_n;
 static char g_keys_path[256], g_hostkey_path[256];
 static int g_power; /* 1 reboot, 2 power off, after the session */
 static HostKey g_hk;
+/* Network counters for the top screen: bytes received, bytes handed to the
+ * socket, and bytes still waiting to go. They tell apart "nothing arrives"
+ * from "replies are stuck". */
+static unsigned long g_in, g_out, g_wait;
 
 static void log_line(void *ud, const char *line) {
   (void)ud;
@@ -143,7 +147,9 @@ static void draw(const char *state, uint32_t state_color, const char *who) {
   gfx_print(SCREEN_TOP, 48, 168, FONT_BOLD, COLOR_WHITE, "%s", state);
   if (who && *who) gfx_print(SCREEN_TOP, 48, 185, FONT_SMALL, COLOR_GRAY, "%s", who);
 
-  gfx_print(SCREEN_TOP, 12, 216, FONT_SMALL, COLOR_GRAY, "START: quit");
+  gfx_print(SCREEN_TOP, 12, 216, FONT_SMALL, COLOR_GRAY, "in %lu  out %lu  waiting %lu",
+            g_in, g_out, g_wait);
+  gfx_print(SCREEN_TOP, 330, 216, FONT_SMALL, COLOR_GRAY, "START: quit");
 
   gfx_clear(SCREEN_BOTTOM, RGB(10, 11, 14));
   int rows = 28;
@@ -236,6 +242,7 @@ int main(void) {
         applog("Connection from %s", peer);
         s = ssh_session_new(&cfg, peer);
         eof = 0;
+        g_in = g_out = g_wait = 0;
         if (!s) { close(fd); fd = -1; applog("Out of memory"); }
       }
     }
@@ -248,20 +255,28 @@ int main(void) {
         moved = 0;
         if (!eof && ssh_session_wants_input(s)) {
           ssize_t n = recv(fd, buf, sizeof(buf), 0);
-          if (n > 0) { ssh_session_feed(s, buf, (size_t)n); moved = 1; }
-          else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) eof = 1;
+          if (n > 0) { g_in += (unsigned long)n; ssh_session_feed(s, buf, (size_t)n); moved = 1; }
+          else if (n == 0) { applog("recv: the client closed"); eof = 1; }
+          else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            applog("recv failed: %s (%d)", strerror(errno), errno);
+            eof = 1;
+          }
         }
         ssh_session_tick(s);
         size_t outn;
         const uint8_t *o = ssh_session_output(s, &outn);
         if (outn) {
           ssize_t n = send(fd, o, outn, 0);
-          if (n > 0) { ssh_session_sent(s, (size_t)n); moved = 1; }
-          else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) eof = 1;
+          if (n > 0) { g_out += (unsigned long)n; ssh_session_sent(s, (size_t)n); moved = 1; }
+          else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            applog("send failed: %s (%d)", strerror(errno), errno);
+            eof = 1;
+          }
         }
       }
       size_t left;
       ssh_session_output(s, &left);
+      g_wait = (unsigned long)left;
       if (eof || (ssh_session_done(s) && !left)) {
         applog("%s left", peer);
         ssh_session_free(s);

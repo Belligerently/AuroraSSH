@@ -18,7 +18,7 @@
 #include "buf.h"
 #include "util.h"
 
-#define AURORA_SSHD_VERSION "0.1.0"
+#define AURORA_SSHD_VERSION "0.1.1"
 
 typedef struct {
   /* A line for the screen or the console. */
