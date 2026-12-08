@@ -40,8 +40,17 @@ static HostKey g_hk;
  * from "replies are stuck". */
 static unsigned long g_in, g_out, g_wait;
 
+static char g_logfile[256];
+
 static void log_line(void *ud, const char *line) {
   (void)ud;
+  if (g_logfile[0]) {
+    FILE *lf = fopen(g_logfile, "a");
+    if (lf) {
+      fprintf(lf, "%8.3f %s\n", sys_millis() / 1000.0, line);
+      fclose(lf);
+    }
+  }
   /* Long lines wrap onto the next rows. */
   size_t n = strlen(line);
   for (size_t at = 0; at < n || at == 0; at += LOG_COLS - 1) {
@@ -176,6 +185,8 @@ static void fatal(const char *what) {
 /* ---- main ---- */
 
 int main(void) {
+  snprintf(g_logfile, sizeof(g_logfile), "%s/log.txt", app_dir());
+  remove(g_logfile); /* one run per file */
   applog("AuroraSSH %s", AURORA_SSHD_VERSION);
   seed_rng();
 
@@ -277,6 +288,14 @@ int main(void) {
       size_t left;
       ssh_session_output(s, &left);
       g_wait = (unsigned long)left;
+      static uint32_t last_stat;
+      static unsigned long last_in, last_out, last_wait;
+      if (sys_millis() - last_stat >= 2000 &&
+          (g_in != last_in || g_out != last_out || g_wait != last_wait)) {
+        last_stat = sys_millis();
+        last_in = g_in; last_out = g_out; last_wait = g_wait;
+        applog("in %lu out %lu waiting %lu", g_in, g_out, g_wait);
+      }
       if (eof || (ssh_session_done(s) && !left)) {
         applog("%s left", peer);
         ssh_session_free(s);
