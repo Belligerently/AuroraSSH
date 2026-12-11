@@ -27,6 +27,10 @@ void ui_session(const char *user, const char *ip);
 void ui_traffic(unsigned long in, unsigned long out);
 /* A line of the server's log: shown, in plain words, if it is worth it. */
 void ui_log(const char *line);
+/* An SFTP file transfer (SshHooks.transfer): shown with a progress bar while
+ * it moves, and its size added to its activity line when it ends. */
+void ui_transfer(int dir, const char *path, unsigned long long done,
+                 unsigned long long total, int state);
 void ui_keys_missing(int missing);
 void ui_clear_activity(void);
 /* Once a frame. `busy`: data moved this frame. */

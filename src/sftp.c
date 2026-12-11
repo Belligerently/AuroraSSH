@@ -39,6 +39,8 @@ typedef struct {
   FILE *f;
   DIR *d;
   int append;
+  int dir;              /* SSH_XFER_DOWN or SSH_XFER_UP, for files */
+  uint64_t done, total; /* for the transfer hook */
   char vpath[PATH_MAX_V];
 } Handle;
 
@@ -135,6 +137,13 @@ static Handle *new_handle(Sftp *sf) {
   return NULL;
 }
 
+/* Tells the platform how a file transfer is going (SshHooks.transfer). */
+static void xfer(Chan *c, const Handle *h, int state) {
+  const SshHooks *k = &c->cfg->hooks;
+  if (h->kind == 1 && h->dir && k->transfer)
+    k->transfer(k->ud, h->dir, h->vpath, h->done, h->total, state);
+}
+
 static void close_handle(Handle *h) {
   if (h->f) fclose(h->f);
   if (h->d) closedir(h->d);
@@ -191,8 +200,11 @@ static void do_open(Chan *c, Sftp *sf, uint32_t id, Rd *r) {
   h->f = f;
   h->append = (pf & PF_APPEND) != 0;
   snprintf(h->vpath, sizeof(h->vpath), "%s", vpath);
+  h->dir = (pf & PF_WRITE) ? SSH_XFER_UP : SSH_XFER_DOWN;
+  h->total = (!(pf & PF_WRITE) && exists) ? (uint64_t)st.st_size : 0;
   if (pf & PF_WRITE) chan_log(c, "sftp: writing %s", vpath);
   else chan_log(c, "sftp: reading %s", vpath);
+  xfer(c, h, SSH_XFER_MOVING);
   send_handle(c, id, sf, h);
 }
 
@@ -221,6 +233,7 @@ static void do_read(Chan *c, Sftp *sf, uint32_t id, Rd *r) {
   b.len = 9 + got;
   put32(b.p + 5, (uint32_t)got);
   reply(c, &b);
+  if (off + got > h->done) { h->done = off + got; xfer(c, h, SSH_XFER_MOVING); }
 }
 
 static void do_write(Chan *c, Sftp *sf, uint32_t id, Rd *r) {
@@ -235,6 +248,7 @@ static void do_write(Chan *c, Sftp *sf, uint32_t id, Rd *r) {
   }
   if (fwrite(d, 1, n, h->f) != n) { status(c, id, FX_FAILURE, "write error (card full?)"); return; }
   status(c, id, FX_OK, "");
+  if (off + n > h->done) { h->done = off + n; xfer(c, h, SSH_XFER_MOVING); }
 }
 
 static void do_stat(Chan *c, Sftp *sf, uint32_t id, Rd *r, int by_handle) {
@@ -384,6 +398,7 @@ static void handle_packet(Chan *c, Sftp *sf, const uint8_t *p, size_t n) {
     uint32_t i = hp && hn == 4 ? get32(hp) : HANDLES;
     if (i >= HANDLES || !sf->h[i].kind) { status(c, id, FX_FAILURE, "bad handle"); break; }
     int bad = sf->h[i].f && fflush(sf->h[i].f) != 0;
+    xfer(c, &sf->h[i], bad ? SSH_XFER_CUT : SSH_XFER_DONE);
     close_handle(&sf->h[i]);
     status(c, id, bad ? FX_FAILURE : FX_OK, bad ? "write error" : "");
     break;
@@ -454,7 +469,10 @@ static void sftp_done(Chan *c) {
   Sftp *sf = c->app;
   if (!sf) return;
   for (int i = 0; i < HANDLES; i++)
-    if (sf->h[i].kind) close_handle(&sf->h[i]);
+    if (sf->h[i].kind) {
+      xfer(c, &sf->h[i], SSH_XFER_CUT);
+      close_handle(&sf->h[i]);
+    }
   buf_free(&sf->in);
   free(sf);
   c->app = NULL;

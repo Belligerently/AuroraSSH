@@ -85,6 +85,16 @@ static void applog(const char *fmt, ...) {
   log_line(NULL, line);
 }
 
+static void transfer(void *ud, int dir, const char *path, uint64_t done,
+                     uint64_t total, int state) {
+  (void)ud;
+  if (state != SSH_XFER_MOVING)
+    applog("%s %s: %llu of %llu bytes, %s", dir == SSH_XFER_DOWN ? "download" : "upload", path,
+           (unsigned long long)done, (unsigned long long)total,
+           state == SSH_XFER_DONE ? "done" : "stopped");
+  ui_transfer(dir, path, done, total, state);
+}
+
 static uint32_t millis(void *ud) {
   (void)ud;
   return sys_millis();
@@ -215,7 +225,8 @@ int main(void) {
       .authorized_keys = g_keys_path,
       .fs_root = "",
       .hostname = sys_is_new3ds() ? "n3ds" : "o3ds",
-      .hooks = {.log = log_line, .info = info, .power = power, .millis = millis},
+      .hooks = {.log = log_line, .info = info, .power = power, .millis = millis,
+                .transfer = transfer},
   };
 
   int ls = socket(AF_INET, SOCK_STREAM, 0);

@@ -33,6 +33,7 @@ Nintendo 3DS, as a C SDK app. Connect from a computer with `ssh`, `sftp` or
 | `third_party/monocypher` | [Monocypher](https://monocypher.org) 4.0.2 (BSD-2 / CC0): X25519, Ed25519, ChaCha20, Poly1305 |
 | `app/main.c` | the AuroraOS app: Wi-Fi, port 22, entropy |
 | `app/ui.c`, `src/uitext.c` | the screens, and the activity list's plain-words lines |
+| `tools/mkicon.py`, `icon/` | the app's icon (`make app` puts it in the app), and a 48 x 48 PNG for aShop |
 | `host/main.c` | the same server for macOS/Linux, for testing |
 | `tests/` | unit tests and an end-to-end test using the real OpenSSH tools |
 
@@ -73,9 +74,13 @@ This gives you `build/AuroraSSH.bin`. Copy it to `SD:/Aurora/Apps/C/`.
    the fingerprint `ssh` shows with the one on the top screen.
 
 On the console, the top screen shows how to connect, the host key, and the
-session: who is connected, for how long, the speed and a graph of the last
-24 seconds. The bottom screen lists what happens in plain words (sign-ins,
-downloads, uploads, commands); the full log is in
+session: who is connected, for how long and the speed. While a file moves
+over SFTP it shows the file with a progress bar, how much has moved and the
+time left (an upload's size is not known ahead, so its bar slides); otherwise
+a graph of the last 24 seconds. The bottom screen lists what happens in plain
+words, each with an icon (sign-ins, downloads, uploads, commands), keeps the
+file moving now pinned at the top, and adds each finished file's size; the
+full log is in
 `SD:/Aurora/Apps/C/AuroraSSH/log.txt`. SELECT clears the list, START quits.
 
 ## Testing on a computer
@@ -106,7 +111,7 @@ ssh -p 2222 localhost
 
 ## Not done yet / not checked
 
-- **Works on an Old 3DS** (0.1.3, AuroraOS Beta 9): logins, the shell,
+- **Works on an Old 3DS** (0.1.4, AuroraOS Beta 9): logins, the shell,
   SFTP uploads and downloads, at about 100 KB/s both ways. The protocol code is also tested against OpenSSH on a Mac,
   including under AddressSanitizer/UBSan and a fuzz pass with garbage input.
 - **Update AuroraOS for fast downloads.** Before core 156 (AuroraOS Beta 8

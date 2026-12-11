@@ -26,6 +26,16 @@ static uint32_t millis(void *ud) {
   return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
+/* Logs each transfer's end, which tests/test_openssh.sh checks. */
+static void transfer(void *ud, int dir, const char *path, uint64_t done,
+                     uint64_t total, int state) {
+  (void)ud;
+  if (state == SSH_XFER_MOVING) return;
+  fprintf(stderr, "transfer %s %s %llu/%llu %s\n", dir == SSH_XFER_DOWN ? "down" : "up",
+          path, (unsigned long long)done, (unsigned long long)total,
+          state == SSH_XFER_DONE ? "done" : "cut");
+}
+
 static void log_line(void *ud, const char *line) {
   (void)ud;
   fprintf(stderr, "%s\n", line);
@@ -71,7 +81,8 @@ int main(int argc, char **argv) {
   }
   SshConfig cfg = {
       .hostkey = &hk, .authorized_keys = auth, .fs_root = root, .hostname = "pc-test",
-      .hooks = {.log = log_line, .info = info, .power = power, .millis = millis},
+      .hooks = {.log = log_line, .info = info, .power = power, .millis = millis,
+                .transfer = transfer},
   };
 
   int ls = socket(AF_INET, SOCK_STREAM, 0);

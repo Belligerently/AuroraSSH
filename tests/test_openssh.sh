@@ -64,6 +64,9 @@ out=$(sftp $OPTS -P $PORT -i $T/id -b "$T/batch" tester@127.0.0.1 2>&1); rc=$?
 [ $rc -eq 0 ] && ok "sftp batch" || bad "sftp batch" "$out"
 cmp -s "$T/big.bin" "$T/back.bin" && ok "sftp 3 MB round trip intact" || bad "sftp round trip"
 cmp -s "$T/big.bin" "$T/root/up/moved.bin" && ok "file on the card intact" || bad "file on card"
+grep -q 'transfer up /up/big.bin 3000000/0 done' "$T/server.log" &&
+  grep -q 'transfer down /up/moved.bin 3000000/3000000 done' "$T/server.log" &&
+  ok "transfer progress reported" || bad "transfer progress" "$(grep transfer "$T/server.log")"
 [ ! -e "$T/root/up/key.pub" ] && ok "sftp rm" || bad "sftp rm"
 
 # scp (OpenSSH 9+ uses SFTP underneath).

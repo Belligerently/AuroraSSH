@@ -18,7 +18,10 @@
 #include "buf.h"
 #include "util.h"
 
-#define AURORA_SSHD_VERSION "0.1.3"
+#define AURORA_SSHD_VERSION "0.1.4"
+
+enum { SSH_XFER_DOWN = 1, SSH_XFER_UP = 2 };
+enum { SSH_XFER_MOVING = 0, SSH_XFER_DONE = 1, SSH_XFER_CUT = 2 };
 
 typedef struct {
   /* A line for the screen or the console. */
@@ -30,6 +33,13 @@ typedef struct {
   int (*power)(void *ud, int reboot);
   /* Milliseconds from any fixed point. */
   uint32_t (*millis)(void *ud);
+  /* SFTP file transfers, for a progress display: `dir` is SSH_XFER_DOWN (the
+   * client reads) or SSH_XFER_UP; `done` is how far into the file it has got
+   * and `total` the file's size, 0 when not known (an upload). Called when
+   * the file opens, as it moves, and with `state` SSH_XFER_DONE when it is
+   * closed or SSH_XFER_CUT when the session ends with it open. May be NULL. */
+  void (*transfer)(void *ud, int dir, const char *path, uint64_t done,
+                   uint64_t total, int state);
   void *ud;
 } SshHooks;
 

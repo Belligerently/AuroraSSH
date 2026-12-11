@@ -34,7 +34,7 @@ int uitext_translate(const char *line, char *out, size_t outn, int *kind) {
       "client ", "keys exchanged", "keys renewed", "recv: the client closed",
       "sftp: session started", "sftp: session ended", "client disconnected",
       "AuroraSSH ", "Host key ", "On the network as ", "No authorized_keys",
-      "~/.ssh/", "/", "in ",
+      "~/.ssh/", "/", "in ", "download /", "upload /",
   };
   for (size_t i = 0; i < sizeof(quiet) / sizeof(quiet[0]); i++)
     if (starts(line, quiet[i])) return 0;
