@@ -3,7 +3,7 @@
 CC ?= cc
 CFLAGS ?= -O2 -g -Wall -Wextra -std=c99 -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE
 CPPFLAGS += -Isrc -Ithird_party/monocypher
-CORE = src/buf.c src/sha256.c src/util.c src/ssh.c src/vfs.c src/sftp.c src/shell.c \
+CORE = src/buf.c src/sha256.c src/util.c src/ssh.c src/vfs.c src/sftp.c src/shell.c src/uitext.c \
        third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c
 
 all: build/aurora-sshd-host build/test-core

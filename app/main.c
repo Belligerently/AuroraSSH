@@ -1,7 +1,8 @@
 /* AuroraSSH for AuroraOS: an SSH server on port 22.
  *
- * Top screen: the address to connect to, the host key's fingerprint and who
- * is connected. Bottom screen: the log. START quits.
+ * Top screen: the address to connect to, the host key's fingerprint and the
+ * session. Bottom screen: what happened, in plain words (app/ui.c); the whole
+ * log is in log.txt. SELECT clears the list, START quits.
  *
  * Files, all in the app's data folder (SD:/Aurora/Apps/C/AuroraSSH/):
  *   authorized_keys        your public key(s), one ssh-ed25519 line each
@@ -25,36 +26,36 @@
 #include <unistd.h>
 
 #include "ssh.h"
+#include "ui.h"
 
 #define PORT 22
-#define LOG_LINES 64
-#define LOG_COLS 52
-
-static char g_log[LOG_LINES][LOG_COLS];
-static int g_log_n;
 static char g_keys_path[256], g_hostkey_path[256];
 static int g_power; /* 1 reboot, 2 power off, after the session */
 static HostKey g_hk;
-/* Network counters for the top screen: bytes received, bytes handed to the
- * socket, and bytes still waiting to go. They tell apart "nothing arrives"
- * from "replies are stuck". */
+/* Network counters: bytes received, bytes handed to the socket, and bytes
+ * still waiting to go. log.txt has them every two seconds, which tells apart
+ * "nothing arrives" from "replies are stuck". */
 static unsigned long g_in, g_out, g_wait;
 
 static char g_logfile[256];
 
-/* AuroraOS's Wi-Fi core sends a frame to the chip with one SDIO CMD53 in byte
- * mode, whose length field holds at most 512 bytes (wifi_cmd53 in
- * src/os/WiFi11.c), so a TCP segment of more than about 442 bytes of data
- * never leaves the console. Until the OS sends big frames in block mode, hand
- * the socket at most SAFE_SEGMENT bytes, and only once everything before has
- * been acknowledged: each write then goes out as one small segment.
- * wifi_tcp_tx_room() is the runtime's (src/os/WiFiTcp.c); the ring is
- * WIFI_TCP_TX bytes. */
+/* Before core 156, AuroraOS's Wi-Fi core sent a frame to the chip with one
+ * SDIO CMD53 in byte mode, whose length field holds at most 512 bytes, so a
+ * TCP segment of more than about 442 bytes of data never left the console
+ * (TeamAuroraOS/AuroraOS#58, fixed by #59). On those cores, hand the socket
+ * at most SAFE_SEGMENT bytes, and only once everything before has been
+ * acknowledged: each write then goes out as one small segment. On core 156
+ * and later, send whole. wifi_tcp_tx_room() and appnet_core_version() are
+ * the runtime's; the ring is WIFI_TCP_TX bytes. */
 #define SAFE_SEGMENT 440u
 #define WIFI_TCP_TX_SIZE 0x4000u
+#define FIXED_CORE 156u
 extern uint32_t wifi_tcp_tx_room(void);
+extern uint32_t appnet_core_version(void);
+static int g_small_sends;
 
-static ssize_t send_small(int fd, const uint8_t *p, size_t n) {
+static ssize_t send_out(int fd, const uint8_t *p, size_t n) {
+  if (!g_small_sends) return send(fd, p, n, 0);
   if (wifi_tcp_tx_room() != WIFI_TCP_TX_SIZE) {
     errno = EAGAIN; /* earlier bytes not yet acknowledged */
     return -1;
@@ -71,13 +72,7 @@ static void log_line(void *ud, const char *line) {
       fclose(lf);
     }
   }
-  /* Long lines wrap onto the next rows. */
-  size_t n = strlen(line);
-  for (size_t at = 0; at < n || at == 0; at += LOG_COLS - 1) {
-    snprintf(g_log[g_log_n % LOG_LINES], LOG_COLS, "%s", line + at);
-    g_log_n++;
-    if (n <= LOG_COLS - 1) break;
-  }
+  ui_log(line);
 }
 
 static void applog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -156,47 +151,19 @@ static void seed_rng(void) {
 
 /* ---- screens ---- */
 
-static void draw(const char *state, uint32_t state_color, const char *who) {
-  uint32_t accent = sys_accent();
-  gfx_clear(SCREEN_TOP, RGB(16, 18, 24));
-  gfx_print(SCREEN_TOP, 12, 10, FONT_TITLE, accent, "AuroraSSH");
-  gfx_print(SCREEN_TOP, 130, 16, FONT_SMALL, COLOR_GRAY, "v%s", AURORA_SSHD_VERSION);
-
-  const char *ip = net_address();
-  gfx_print(SCREEN_TOP, 12, 48, FONT_REGULAR, COLOR_GRAY, "Connect with");
-  gfx_print(SCREEN_TOP, 12, 66, FONT_BOLD, COLOR_WHITE, "ssh %s@%s", sys_user_name()[0] ? sys_user_name() : "user",
-            ip[0] ? ip : "(no address)");
-  gfx_print(SCREEN_TOP, 12, 86, FONT_REGULAR, COLOR_GRAY, "sftp works the same way (port %d)", PORT);
-
-  gfx_print(SCREEN_TOP, 12, 116, FONT_REGULAR, COLOR_GRAY, "Host key fingerprint");
-  gfx_text(SCREEN_TOP, 0, 136, COLOR_WHITE, "%s", g_hk.fingerprint);
-
-  gfx_round_rect(SCREEN_TOP, 12, 162, 376, 40, 8, RGB(30, 34, 44));
-  gfx_circle(SCREEN_TOP, 32, 182, 6, state_color);
-  gfx_print(SCREEN_TOP, 48, 168, FONT_BOLD, COLOR_WHITE, "%s", state);
-  if (who && *who) gfx_print(SCREEN_TOP, 48, 185, FONT_SMALL, COLOR_GRAY, "%s", who);
-
-  gfx_print(SCREEN_TOP, 12, 216, FONT_SMALL, COLOR_GRAY, "in %lu  out %lu  waiting %lu",
-            g_in, g_out, g_wait);
-  gfx_print(SCREEN_TOP, 330, 216, FONT_SMALL, COLOR_GRAY, "START: quit");
-
-  gfx_clear(SCREEN_BOTTOM, RGB(10, 11, 14));
-  int rows = 28;
-  int first = g_log_n > rows ? g_log_n - rows : 0;
-  for (int i = first; i < g_log_n; i++)
-    gfx_text(SCREEN_BOTTOM, 4, 4 + (i - first) * 8, RGB(190, 200, 210), "%s", g_log[i % LOG_LINES]);
-}
-
+/* While net_connect() joins the network. */
 static void wait_screen(uint32_t ms) {
   (void)ms;
-  draw("Joining Wi-Fi...", COLOR_YELLOW, NULL);
+  ui_state(UI_JOINING, NULL);
+  ui_frame(0);
   gfx_present();
 }
 
 static void fatal(const char *what) {
   applog("%s", what);
+  ui_state(UI_FAILED, what);
   while (app_loop()) {
-    draw(what, COLOR_RED, "START: quit");
+    ui_frame(0);
     if (hid_keys_down() & KEY_START) app_quit();
   }
   exit(1);
@@ -207,17 +174,21 @@ static void fatal(const char *what) {
 int main(void) {
   snprintf(g_logfile, sizeof(g_logfile), "%s/log.txt", app_dir());
   remove(g_logfile); /* one run per file */
+  ui_init();
   applog("AuroraSSH %s", AURORA_SSHD_VERSION);
   seed_rng();
 
   snprintf(g_hostkey_path, sizeof(g_hostkey_path), "%s/ssh_host_ed25519_key", app_dir());
   snprintf(g_keys_path, sizeof(g_keys_path), "%s/authorized_keys", app_dir());
   if (!fs_exists(g_hostkey_path)) {
-    draw("Making the host key...", COLOR_YELLOW, NULL);
+    ui_state(UI_STARTING, "Making the host key");
+    ui_frame(0);
     gfx_present();
   }
   if (hostkey_load_or_create(&g_hk, g_hostkey_path)) fatal("Cannot read or save the host key");
   applog("Host key %s", g_hk.fingerprint);
+  ui_fingerprint(g_hk.fingerprint);
+  ui_keys_missing(!fs_exists(g_keys_path));
   if (!fs_exists(g_keys_path)) {
     applog("No authorized_keys yet. Copy your");
     applog("~/.ssh/id_ed25519.pub to");
@@ -232,6 +203,12 @@ int main(void) {
   }
   net_on_wait(NULL);
   applog("On the network as %s", net_address());
+  {
+    uint32_t core = appnet_core_version();
+    g_small_sends = core < FIXED_CORE;
+    applog("Core %lu: %s", (unsigned long)core,
+           g_small_sends ? "small sends (before the Wi-Fi fix)" : "full sends");
+  }
 
   SshConfig cfg = {
       .hostkey = &g_hk,
@@ -257,11 +234,16 @@ int main(void) {
 
   int fd = -1, eof = 0;
   SshSession *s = NULL;
-  char peer[32] = "";
+  char peer[32] = "", ip[24] = "";
   static uint8_t buf[16384];
+  uint32_t keys_check = 0;
+  unsigned long last_in_frame = 0, last_out_frame = 0;
 
   while (app_loop()) {
-    if (hid_keys_down() & KEY_START) app_quit();
+    uint32_t keys = hid_keys_down();
+    if (keys & KEY_START) app_quit();
+    if (keys & KEY_SELECT) ui_clear_activity();
+    int busy = 0;
 
     if (fd < 0) {
       struct sockaddr_in pa;
@@ -269,7 +251,8 @@ int main(void) {
       fd = accept(ls, (struct sockaddr *)&pa, &pl);
       if (fd >= 0) {
         fcntl(fd, F_SETFL, O_NONBLOCK);
-        snprintf(peer, sizeof(peer), "%s:%u", inet_ntoa(pa.sin_addr), ntohs(pa.sin_port));
+        snprintf(ip, sizeof(ip), "%s", inet_ntoa(pa.sin_addr));
+        snprintf(peer, sizeof(peer), "%s:%u", ip, ntohs(pa.sin_port));
         applog("Connection from %s", peer);
         s = ssh_session_new(&cfg, peer);
         eof = 0;
@@ -297,7 +280,7 @@ int main(void) {
         size_t outn;
         const uint8_t *o = ssh_session_output(s, &outn);
         if (outn) {
-          ssize_t n = send_small(fd, o, outn);
+          ssize_t n = send_out(fd, o, outn);
           if (n > 0) { g_out += (unsigned long)n; ssh_session_sent(s, (size_t)n); moved = 1; }
           else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             applog("send failed: %s (%d)", strerror(errno), errno);
@@ -305,6 +288,10 @@ int main(void) {
           }
         }
       }
+      if (g_in != last_in_frame || g_out != last_out_frame) busy = 1;
+      last_in_frame = g_in;
+      last_out_frame = g_out;
+      ui_traffic(g_in, g_out);
       size_t left;
       ssh_session_output(s, &left);
       g_wait = (unsigned long)left;
@@ -327,12 +314,18 @@ int main(void) {
       }
     }
 
-    char who[96] = "";
-    if (s && ssh_session_user(s)[0])
-      snprintf(who, sizeof(who), "%s from %s", ssh_session_user(s), peer);
-    else if (s)
-      snprintf(who, sizeof(who), "%s (logging in)", peer);
-    draw(s ? "Connected" : "Waiting for a connection", s ? COLOR_GREEN : sys_accent(), who);
+    if (s) {
+      ui_session(ssh_session_user(s), ip);
+      ui_state(ssh_session_user(s)[0] ? UI_CONNECTED : UI_LOGIN, NULL);
+    } else {
+      ui_state(UI_WAITING, NULL);
+      /* Someone may add authorized_keys from the SD card or a session. */
+      if (sys_millis() - keys_check >= 2000u) {
+        keys_check = sys_millis();
+        ui_keys_missing(!fs_exists(g_keys_path));
+      }
+    }
+    ui_frame(busy);
   }
 
   if (s) ssh_session_free(s);

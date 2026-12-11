@@ -4,6 +4,7 @@
 
 #include "chan.h"
 #include "sha256.h"
+#include "uitext.h"
 #include "util.h"
 
 static int fails;
@@ -88,6 +89,41 @@ static void test_hostkey(void) {
   CHECK(!strncmp(k.fingerprint, "SHA256:", 7) && strlen(k.fingerprint) == 7 + 43, "fp %s", k.fingerprint);
 }
 
+static void test_uitext(void) {
+  static const struct { const char *in, *out; int kind; } c[] = {
+      {"[192.168.1.85:50524] zac logged in (key me@mac)", "zac signed in", UIT_GOOD},
+      {"[192.168.1.85:50524] sftp: reading /AURORAOS.BIN", "Download AURORAOS.BIN", UIT_NORMAL},
+      {"[1.2.3.4:5] sftp: writing /Aurora/Apps/C/AuroraSSH.bin", "Upload AuroraSSH.bin", UIT_NORMAL},
+      {"[1.2.3.4:5] sftp: removed /uptest.bin", "Deleted uptest.bin", UIT_NORMAL},
+      {"[1.2.3.4:5] sftp: removed folder /a/b", "Deleted folder b", UIT_NORMAL},
+      {"[1.2.3.4:5] sftp: made /a/new", "New folder new", UIT_NORMAL},
+      {"[1.2.3.4:5] sftp: renamed /a/x.txt to /a/y.txt", "Renamed x.txt to y.txt", UIT_NORMAL},
+      {"[1.2.3.4:5] exec: ls /", "Ran ls /", UIT_NORMAL},
+      {"[1.2.3.4:5] shell started", "Opened a shell", UIT_NORMAL},
+      {"[1.2.3.4:5] reboot requested", "Reboot requested", UIT_WARN},
+      {"[1.2.3.4:5] bad signature for zac", "Sign-in failed for zac", UIT_WARN},
+      {"Connection from 192.168.1.85:50524", "Connection from 192.168.1.85", UIT_NORMAL},
+      {"192.168.1.85:50524 left", "Disconnected", UIT_NORMAL},
+      {"Listening on port 22", "Ready on port 22", UIT_GOOD},
+      {"[1.2.3.4:5] keys exchanged (strict)", NULL, 0},
+      {"[1.2.3.4:5] client SSH-2.0-OpenSSH_9.9", NULL, 0},
+      {"[1.2.3.4:5] sftp: session started", NULL, 0},
+      {"in 22966 out 1165 waiting 0", NULL, 0},
+      {"Host key SHA256:abc", NULL, 0},
+  };
+  for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+    char out[96];
+    int kind = -1;
+    int shown = uitext_translate(c[i].in, out, sizeof(out), &kind);
+    if (!c[i].out) { CHECK(!shown, "should hide: %s -> %s", c[i].in, out); continue; }
+    CHECK(shown && !strcmp(out, c[i].out) && kind == c[i].kind, "%s -> %s (%d)", c[i].in, out, kind);
+  }
+  char tiny[8];
+  int kind;
+  CHECK(uitext_translate("[a] sftp: reading /a-very-long-name", tiny, sizeof(tiny), &kind) && strlen(tiny) == 7,
+        "truncates: %s", tiny);
+}
+
 int main(void) {
   uint8_t e[32] = {1};
   rng_seed(e, 32);
@@ -95,6 +131,7 @@ int main(void) {
   test_b64();
   test_resolve();
   test_hostkey();
+  test_uitext();
   printf(fails ? "%d test(s) failed\n" : "all core tests passed\n", fails);
   return fails != 0;
 }

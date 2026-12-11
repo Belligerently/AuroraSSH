@@ -192,6 +192,7 @@ static void do_open(Chan *c, Sftp *sf, uint32_t id, Rd *r) {
   h->append = (pf & PF_APPEND) != 0;
   snprintf(h->vpath, sizeof(h->vpath), "%s", vpath);
   if (pf & PF_WRITE) chan_log(c, "sftp: writing %s", vpath);
+  else chan_log(c, "sftp: reading %s", vpath);
   send_handle(c, id, sf, h);
 }
 

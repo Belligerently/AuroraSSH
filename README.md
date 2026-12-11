@@ -31,7 +31,8 @@ Nintendo 3DS, as a C SDK app. Connect from a computer with `ssh`, `sftp` or
 | `src/vfs.c` | client paths: `/` is the SD card root, and `..` never climbs above it |
 | `src/sha256.c`, `src/util.c`, `src/buf.c` | SHA-256, base64, the random generator, the host key, buffers |
 | `third_party/monocypher` | [Monocypher](https://monocypher.org) 4.0.2 (BSD-2 / CC0): X25519, Ed25519, ChaCha20, Poly1305 |
-| `app/main.c` | the AuroraOS app: Wi-Fi, port 22, the screens, entropy |
+| `app/main.c` | the AuroraOS app: Wi-Fi, port 22, entropy |
+| `app/ui.c`, `src/uitext.c` | the screens, and the activity list's plain-words lines |
 | `host/main.c` | the same server for macOS/Linux, for testing |
 | `tests/` | unit tests and an end-to-end test using the real OpenSSH tools |
 
@@ -71,6 +72,12 @@ This gives you `build/AuroraSSH.bin`. Copy it to `SD:/Aurora/Apps/C/`.
    Any user name works; the key is what's checked. The first time, compare
    the fingerprint `ssh` shows with the one on the top screen.
 
+On the console, the top screen shows how to connect, the host key, and the
+session: who is connected, for how long, the speed and a graph of the last
+24 seconds. The bottom screen lists what happens in plain words (sign-ins,
+downloads, uploads, commands); the full log is in
+`SD:/Aurora/Apps/C/AuroraSSH/log.txt`. SELECT clears the list, START quits.
+
 ## Testing on a computer
 
 ```sh
@@ -99,16 +106,15 @@ ssh -p 2222 localhost
 
 ## Not done yet / not checked
 
-- **Works on an Old 3DS** (0.1.2): logins, the shell, SFTP uploads and
-  downloads. The protocol code is also tested against OpenSSH on a Mac,
+- **Works on an Old 3DS** (0.1.3, AuroraOS Beta 9): logins, the shell,
+  SFTP uploads and downloads, at about 100 KB/s both ways. The protocol code is also tested against OpenSSH on a Mac,
   including under AddressSanitizer/UBSan and a fuzz pass with garbage input.
-- **Downloads from the 3DS are slow (about 8 KB/s).** AuroraOS's Wi-Fi core
-  cannot send a frame over 512 bytes: `wifi_cmd53` in `src/os/WiFi11.c`
-  writes it in SDIO byte mode, whose length field is 9 bits. AuroraSSH works
-  around it by sending 440 bytes at a time and waiting for each to be
-  acknowledged. Uploads to the 3DS are not affected (about 50 KB/s). Once
-  AuroraOS sends big frames in block mode, the workaround in `app/main.c`
-  (`send_small`) can go.
+- **Update AuroraOS for fast downloads.** Before core 156 (AuroraOS Beta 8
+  and older), the Wi-Fi core could not send a frame over 512 bytes
+  ([TeamAuroraOS/AuroraOS#58](https://github.com/TeamAuroraOS/AuroraOS/issues/58),
+  fixed by [#59](https://github.com/TeamAuroraOS/AuroraOS/pull/59)). On those
+  cores AuroraSSH still sends 440 bytes at a time, so downloads from the 3DS
+  run at about 7 KB/s; on core 156 and later it sends whole.
 - **AuroraOS socket support:** the AuroraOS README says the sockets have only
   been tested on a PC so far. Listening needs ARM11 core 127 or later.
 - **Speed:** the app runs on the ARM9 (134 MHz), so a login takes a noticeable
