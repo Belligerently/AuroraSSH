@@ -32,6 +32,8 @@ void ui_log(const char *line);
 void ui_transfer(int dir, const char *path, unsigned long long done,
                  unsigned long long total, int state);
 void ui_keys_missing(int missing);
+/* Pairing: the code to show ("" when off) and the seconds left (0: no limit). */
+void ui_pairing(const char *code, unsigned secs_left);
 void ui_clear_activity(void);
 /* Once a frame. `busy`: data moved this frame. */
 void ui_frame(int busy);

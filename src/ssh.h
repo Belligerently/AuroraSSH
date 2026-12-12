@@ -7,7 +7,8 @@
  *
  * Algorithms: curve25519-sha256 key exchange (with OpenSSH's strict-kex
  * countermeasure for Terrapin), ssh-ed25519 host and user keys, and
- * chacha20-poly1305@openssh.com. Logins are public key only. Sessions offer a
+ * chacha20-poly1305@openssh.com. Logins are public key only; a key not yet
+ * known can be added by pairing (SshConfig.pair_code). Sessions offer a
  * small built-in shell (shell.c) and SFTP version 3 (sftp.c). */
 #ifndef AURORA_SSHD_SSH_H
 #define AURORA_SSHD_SSH_H
@@ -18,7 +19,7 @@
 #include "buf.h"
 #include "util.h"
 
-#define AURORA_SSHD_VERSION "0.1.4"
+#define AURORA_SSHD_VERSION "0.1.5"
 
 enum { SSH_XFER_DOWN = 1, SSH_XFER_UP = 2 };
 enum { SSH_XFER_MOVING = 0, SSH_XFER_DONE = 1, SSH_XFER_CUT = 2 };
@@ -40,6 +41,10 @@ typedef struct {
    * closed or SSH_XFER_CUT when the session ends with it open. May be NULL. */
   void (*transfer)(void *ud, int dir, const char *path, uint64_t done,
                    uint64_t total, int state);
+  /* Pairing: called after each code typed, `ok` 1 when it was right (the key
+   * has been added to authorized_keys) or 0. The platform should show a new
+   * code, or stop pairing, after a few wrong ones. May be NULL. */
+  void (*paired)(void *ud, const char *user, int ok);
   void *ud;
 } SshHooks;
 
@@ -51,6 +56,11 @@ typedef struct {
    * slash. */
   const char *fs_root;
   const char *hostname; /* for the shell prompt */
+  /* Pairing: while this points to a code (not ""), a client whose ed25519 key
+   * is not in authorized_keys proves it holds the key, then is asked for the
+   * code (keyboard-interactive); the right code adds the key. NULL or ""
+   * when pairing is closed. The platform may change the text at any time. */
+  const char *pair_code;
   SshHooks hooks;
 } SshConfig;
 

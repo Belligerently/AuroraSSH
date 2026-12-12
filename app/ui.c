@@ -89,18 +89,8 @@ static Act g_act[ACT_MAX];
 static int g_act_n;      /* total ever added; newest is g_act[(n-1) % MAX] */
 static uint32_t g_act_t; /* when the newest arrived, for the slide */
 
-/* The file moving now (or that just finished), for the progress card. */
-typedef struct {
-  int on;            /* shown */
-  int dir, state;    /* SSH_XFER_* */
-  char name[64];
-  uint64_t done, total;
-  uint32_t t_end;    /* when it finished, to hide it a moment later */
-  int row;           /* its activity row (g_act_n count), or -1 */
-  float shown;       /* the bar's drawn fraction, easing toward done/total */
-} Xfer;
-static Xfer g_x = {.row = -1};
-#define XFER_LINGER 2500u
+/* The activity line of the file moving now, to add its size when it ends. */
+static struct { int row; } g_x = {.row = -1};
 
 static char g_fp[80];
 static UiState g_st = UI_STARTING;
@@ -110,6 +100,8 @@ static uint32_t g_since;  /* when the session (or state) began */
 static uint32_t g_st_t;   /* when the state last changed, for its fade */
 static unsigned long g_in, g_out;
 static int g_keys_missing;
+static char g_pair[8];
+static unsigned g_pair_left;
 static uint32_t g_start;  /* app start, for the opening fade */
 
 /* Speed graph: bytes per half second, both ways, last GRAPH_N samples. */
@@ -141,12 +133,6 @@ static float ease_out(float t) {
   if (t >= 1) return 1;
   float u = 1 - t;
   return 1 - u * u * u;
-}
-
-static float ease_io(float t) {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  return t < 0.5f ? 4 * t * t * t : 1 - 4 * (1 - t) * (1 - t) * (1 - t);
 }
 
 /* `text` cut to fit `maxw` pixels, with "..." when it was cut. */
@@ -182,11 +168,6 @@ static int right_print(Screen s, int xr, int y, GfxFont f, uint32_t c, const cha
   return w;
 }
 
-static const char *base(const char *path) {
-  const char *b = strrchr(path, '/');
-  return b && b[1] ? b + 1 : path;
-}
-
 /* The icon for an activity line, from its plain words. */
 static int icon_for(const char *t, int kind) {
   if (kind == UIT_WARN) return IC_WARN;
@@ -197,28 +178,6 @@ static int icon_for(const char *t, int kind) {
   if (strstr(t, " signed in")) return IC_USER;
   if (!strncmp(t, "New folder", 10) || !strncmp(t, "Renamed", 7)) return IC_FOLDER;
   return IC_PLUG;
-}
-
-/* A progress bar: `frac` 0..1, or below 0 for "moving, size unknown", which
- * slides a short segment back and forth. */
-static void bar(Screen s, int x, int y, int w, int h, float frac, uint32_t c,
-                uint32_t now) {
-  gfx_round_rect(s, x, y, w, h, h / 2, C_LINE);
-  if (frac < 0) {
-    int seg = w / 4;
-    float p = (float)(now % 1400u) / 1400.0f;
-    float t = ease_io(p < 0.5f ? p * 2 : 2 - p * 2);
-    gfx_round_rect(s, x + (int)((w - seg) * t), y, seg, h, h / 2, c);
-    return;
-  }
-  int fw = (int)(w * (frac > 1 ? 1 : frac) + 0.5f);
-  if (fw >= h) gfx_round_rect(s, x, y, fw, h, h / 2, c);
-  else if (fw > 0) gfx_rect(s, x, y, fw, h, c);
-}
-
-static float xfer_frac(void) {
-  if (!g_x.total) return -1;
-  return (float)((double)g_x.done / (double)g_x.total);
 }
 
 /* ---- inputs ---- */
@@ -239,7 +198,6 @@ void ui_state(UiState st, const char *detail) {
   if (st != g_st) {
     g_st_t = sys_millis();
     if (st == UI_LOGIN || st == UI_WAITING) g_since = g_st_t;
-    if (st == UI_WAITING) g_x.on = 0;
   }
   g_st = st;
   snprintf(g_detail, sizeof(g_detail), "%s", d);
@@ -280,33 +238,31 @@ void ui_log(const char *line) {
 
 void ui_transfer(int dir, const char *path, unsigned long long done,
                  unsigned long long total, int state) {
-  const char *name = base(path ? path : "");
-  int fresh = !g_x.on || g_x.state != SSH_XFER_MOVING || strcmp(g_x.name, name) != 0 ||
-              g_x.dir != dir;
-  if (fresh && state == SSH_XFER_MOVING) {
-    memset(&g_x, 0, sizeof(g_x));
-    g_x.row = -1;
-    /* ui_log has just added its "Download x" / "Upload x" line. */
-    if (g_act_n > 0) {
+  (void)total;
+  (void)path;
+  /* Only the end matters here: the size goes on the file's activity line. */
+  if (state == SSH_XFER_MOVING) {
+    if (done == 0) g_x.row = -1;
+    if (g_x.row < 0 && g_act_n > 0) {
       const Act *a = &g_act[(g_act_n - 1) % ACT_MAX];
       if (a->ic == (dir == SSH_XFER_DOWN ? IC_DOWN : IC_UP)) g_x.row = g_act_n - 1;
     }
+    return;
   }
-  g_x.on = 1;
-  g_x.dir = dir;
-  g_x.state = state;
-  snprintf(g_x.name, sizeof(g_x.name), "%s", name);
-  g_x.done = done;
-  g_x.total = total;
-  if (state != SSH_XFER_MOVING) {
-    g_x.t_end = sys_millis();
-    if (g_x.row >= 0 && g_act_n - g_x.row <= ACT_MAX) {
-      Act *a = &g_act[g_x.row % ACT_MAX];
-      if (state == SSH_XFER_DONE) bytes_str(done, a->meta, sizeof(a->meta));
-      else snprintf(a->meta, sizeof(a->meta), "stopped");
-    }
+  if (g_x.row >= 0 && g_act_n - g_x.row <= ACT_MAX) {
+    Act *a = &g_act[g_x.row % ACT_MAX];
+    if (state == SSH_XFER_DONE) bytes_str(done, a->meta, sizeof(a->meta));
+    else snprintf(a->meta, sizeof(a->meta), "stopped");
+    g_dirty_bot = 1;
   }
-  g_dirty_top = g_dirty_bot = 1;
+  g_x.row = -1;
+}
+
+void ui_pairing(const char *code, unsigned secs_left) {
+  if (!code) code = "";
+  if (strcmp(code, g_pair) || (code[0] && secs_left != g_pair_left)) g_dirty_top = g_dirty_bot = 1;
+  snprintf(g_pair, sizeof(g_pair), "%s", code);
+  g_pair_left = secs_left;
 }
 
 void ui_keys_missing(int missing) {
@@ -408,45 +364,18 @@ static void draw_graph(Screen s, int gx, int gy, int gw, int gh, uint32_t acc) {
   }
 }
 
-static void draw_xfer_card(Screen s, int x, int y, int w, uint32_t now, uint32_t acc) {
-  int down = g_x.dir == SSH_XFER_DOWN;
-  uint32_t c = g_x.state == SSH_XFER_CUT ? C_WARN : g_x.state == SSH_XFER_DONE ? C_GOOD : acc;
-  icon(s, x, y + 1, down ? IC_DOWN : IC_UP, c);
-
-  float frac = xfer_frac();
-  char right[24] = "";
-  if (g_x.state == SSH_XFER_DONE) snprintf(right, sizeof(right), "Done");
-  else if (g_x.state == SSH_XFER_CUT) snprintf(right, sizeof(right), "Stopped");
-  else if (frac >= 0) snprintf(right, sizeof(right), "%d%%", (int)(frac * 100));
-  int rw = right_print(s, x + w, y, FONT_BOLD, g_x.state == SSH_XFER_MOVING ? C_FG : c, right);
-  char n[64];
-  fit(FONT_BOLD, g_x.name, w - 18 - rw - 10, n, sizeof(n));
-  gfx_print(s, x + 18, y, FONT_BOLD, C_FG, "%s", n);
-
-  /* The bar eases toward the real position, so 32 KB steps look smooth. */
-  if (frac >= 0) {
-    g_x.shown += (frac - g_x.shown) * 0.3f;
-    if (g_x.state == SSH_XFER_DONE) g_x.shown = 1;
-  }
-  bar(s, x, y + 20, w, 5, frac >= 0 ? g_x.shown : (g_x.state == SSH_XFER_MOVING ? -1 : 1), c, now);
-
-  char a[24], b[24], l[56];
-  bytes_str(g_x.done, a, sizeof(a));
-  if (g_x.total) {
-    bytes_str(g_x.total, b, sizeof(b));
-    snprintf(l, sizeof(l), "%s of %s", a, b);
-  } else {
-    snprintf(l, sizeof(l), "%s %s", a, down ? "sent" : "received");
-  }
-  gfx_print(s, x, y + 32, FONT_SMALL, C_MUTE, "%s", l);
-  if (g_x.state == SSH_XFER_MOVING && g_x.total && g_rate > 0) {
-    unsigned long long left = g_x.total > g_x.done ? g_x.total - g_x.done : 0;
-    unsigned long secs = (unsigned long)(left / g_rate) + 1ul;
-    char e[24];
-    if (secs >= 60ul) snprintf(e, sizeof(e), "%lu min left", (secs + 30ul) / 60ul);
-    else snprintf(e, sizeof(e), "%lu s left", secs);
-    right_print(s, x + w, y + 32, FONT_SMALL, C_MUTE, e);
-  }
+/* The pairing code, big, with what to do with it. */
+static void draw_pair(Screen s, int x, int y, int w, uint32_t acc) {
+  char code[12];
+  snprintf(code, sizeof(code), "%.3s %.3s", g_pair, g_pair + 3);
+  gfx_print(s, x, y + 2, FONT_SMALL, C_MUTE, "Pairing code");
+  gfx_print(s, x, y + 17, FONT_TITLE, acc, "%s", code);
+  char left[24];
+  if (g_pair_left) snprintf(left, sizeof(left), "%u:%02u left", g_pair_left / 60u, g_pair_left % 60u);
+  else snprintf(left, sizeof(left), "until a key is added");
+  right_print(s, x + w, y + 2, FONT_SMALL, C_MUTE, left);
+  right_print(s, x + w, y + 19, FONT_SMALL, C_FG, "Sign in from your computer");
+  right_print(s, x + w, y + 33, FONT_SMALL, C_FG, "and type this code when asked");
 }
 
 static void draw_top(uint32_t now) {
@@ -482,13 +411,13 @@ static void draw_top(uint32_t now) {
   gfx_print(s, PAD + 15, 90, FONT_SMALL, C_MUTE, "Host key");
   gfx_print(s, PAD, 104, FONT_SMALL, C_FG, "%s", g_fp);
 
-  /* The status card: who and how fast, then the file moving now, or the
-   * graph of the last 24 seconds. */
+  /* The status card: who and how fast, then the pairing code while pairing
+   * is on, or the graph of the last 24 seconds. */
   int cx = PAD, cy = 124, cw = TOP_W - 2 * PAD, ch = 88;
   gfx_round_rect(s, cx, cy, cw, ch, 10, C_CARD);
   draw_status_line(s, cx, cy, cw, now, acc);
   gfx_rect(s, cx + 14, cy + 32, cw - 28, 1, C_LINE);
-  if (g_x.on && g_st == UI_CONNECTED) draw_xfer_card(s, cx + 14, cy + 41, cw - 28, now, acc);
+  if (g_pair[0]) draw_pair(s, cx + 14, cy + 38, cw - 28, acc);
   else draw_graph(s, cx + 14, cy + 44, cw - 28, 34, acc);
 
   /* Footer: the totals, and the buttons. */
@@ -501,7 +430,8 @@ static void draw_top(uint32_t now) {
   x += gfx_print(s, x, 220, FONT_SMALL, C_MUTE, "%s", a) + 12;
   icon(s, x - 2, 218, IC_DOWN, C_MUTE);
   gfx_print(s, x + 12, 220, FONT_SMALL, C_MUTE, "%s", b);
-  right_print(s, TOP_W - PAD, 220, FONT_SMALL, C_MUTE, "SELECT clear   START quit");
+  right_print(s, TOP_W - PAD, 220, FONT_SMALL, C_MUTE,
+              g_pair[0] ? "Y stop pairing   START quit" : "Y pair   SELECT clear   START quit");
 }
 
 /* ---- bottom screen ---- */
@@ -516,39 +446,25 @@ static void draw_bottom(uint32_t now) {
 
   int top = 38;
   if (g_keys_missing) {
-    gfx_round_rect(s, 10, 37, BOT_W - 20, 48, 8, C_CARD);
-    icon(s, 18, 44, IC_WARN, C_WARN);
-    gfx_print(s, 36, 43, FONT_BOLD, C_WARN, "Add your public key");
-    gfx_print(s, 36, 61, FONT_SMALL, C_MUTE, "Copy ~/.ssh/id_ed25519.pub to");
-    char p[64];
-    fit(FONT_SMALL, "Aurora/Apps/C/AuroraSSH/authorized_keys", BOT_W - 52, p, sizeof(p));
-    gfx_print(s, 36, 73, FONT_SMALL, C_FG, "%s", p);
-    top = 92;
-  }
-
-  /* The file moving now, pinned above the list with its own bar. */
-  int pinned = g_x.on && g_x.state == SSH_XFER_MOVING;
-  if (pinned) {
-    gfx_round_rect(s, 10, top - 1, BOT_W - 20, 34, 8, C_CARD);
-    char t[6];
-    now_hhmm(t);
-    gfx_print(s, 18, top + 5, FONT_SMALL, C_MUTE, "%s", t);
-    icon(s, 52, top + 4, g_x.dir == SSH_XFER_DOWN ? IC_DOWN : IC_UP, acc);
-    char pct[12] = "";
-    float frac = xfer_frac();
-    if (frac >= 0) snprintf(pct, sizeof(pct), "%d%%", (int)(frac * 100));
-    int pw = pct[0] ? right_print(s, BOT_W - 18, top + 5, FONT_SMALL, acc, pct) : 0;
-    char line[96], f[96];
-    snprintf(line, sizeof(line), "%s %s", g_x.dir == SSH_XFER_DOWN ? "Download" : "Upload", g_x.name);
-    fit(FONT_SMALL, line, BOT_W - 18 - pw - 8 - 70, f, sizeof(f));
-    gfx_print(s, 70, top + 5, FONT_SMALL, C_FG, "%s", f);
-    bar(s, 70, top + 22, BOT_W - 18 - 70, 3, frac >= 0 ? g_x.shown : -1, acc, now);
-    top += 39;
+    /* First use: how to pair, step by step. */
+    char ssh[64], f[64];
+    const char *ip = net_address();
+    snprintf(ssh, sizeof(ssh), "ssh %s@%s", sys_user_name()[0] ? sys_user_name() : "user",
+             ip[0] ? ip : "...");
+    gfx_round_rect(s, 10, 37, BOT_W - 20, 92, 8, C_CARD);
+    icon(s, 18, 44, IC_USER, acc);
+    gfx_print(s, 36, 43, FONT_BOLD, C_FG, "Pair your computer");
+    gfx_print(s, 20, 64, FONT_SMALL, C_MUTE, "1  On your computer, run");
+    fit(FONT_SMALL, ssh, BOT_W - 72, f, sizeof(f));
+    gfx_print(s, 52, 77, FONT_SMALL, C_FG, "%s", f);
+    gfx_print(s, 20, 93, FONT_SMALL, C_MUTE, "2  Type the code from the top screen");
+    gfx_print(s, 20, 109, FONT_SMALL, C_DIM, "No key yet? ssh-keygen -t ed25519");
+    top = 136;
   }
 
   int rows = (236 - top) / ROW_H;
   int avail = g_act_n < ACT_MAX ? g_act_n : ACT_MAX;
-  if (!avail && !pinned) {
+  if (!avail) {
     const char *a = "No activity yet";
     const char *b = "Connect from your computer to begin";
     int y = top + (232 - top) / 2 - 14;
@@ -558,12 +474,11 @@ static void draw_bottom(uint32_t now) {
   }
 
   /* The older rows glide down a row; the newest fades and slides in once
-   * they have made room. The pinned transfer's own row waits until it ends. */
+   * they have made room. */
   float slide = 1 - ease_out((float)(now - g_act_t) / 260.0f);
   int drawn = 0;
   for (int i = 0; i < avail && drawn < rows; i++) {
     int n = g_act_n - 1 - i;
-    if (pinned && n == g_x.row) continue;
     const Act *a = &g_act[n % ACT_MAX];
     int y = top + drawn * ROW_H - (drawn ? (int)(slide * ROW_H) : 0);
     uint32_t age_ms = now - a->born;
@@ -601,18 +516,11 @@ void ui_frame(int busy) {
     g_dirty_top = 1;
   }
 
-  /* A finished transfer stays a moment, then the graph comes back. */
-  if (g_x.on && g_x.state != SSH_XFER_MOVING && now - g_x.t_end > XFER_LINGER) {
-    g_x.on = 0;
-    g_dirty_top = g_dirty_bot = 1;
-  }
-
   /* What animates now. */
-  int moving = g_x.on && g_x.state == SSH_XFER_MOVING;
   int top_anim = now - g_st_t < 400u || now - g_start < 500u ||
                  g_st == UI_WAITING || g_st == UI_JOINING || g_st == UI_LOGIN ||
-                 (g_st == UI_CONNECTED && g_rate > 0) || moving;
-  int bot_anim = now - g_act_t < 450u || now - g_start < 500u || moving;
+                 (g_st == UI_CONNECTED && g_rate > 0);
+  int bot_anim = now - g_act_t < 450u || now - g_start < 500u;
   static uint32_t last_sec;
   if (now / 1000u != last_sec) { last_sec = now / 1000u; g_dirty_top = 1; }
 

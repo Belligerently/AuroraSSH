@@ -41,7 +41,20 @@ int uitext_translate(const char *line, char *out, size_t outn, int *kind) {
 
   const char *p;
   char word[64];
-  if ((p = strstr(line, " logged in")) != NULL) {
+  if ((p = strstr(line, " has a new key")) != NULL) {
+    int n = (int)(p - line);
+    snprintf(out, outn, "%.*s is pairing a new key", n > 60 ? 60 : n, line);
+  } else if ((p = strstr(line, " paired a new key")) != NULL) {
+    int n = (int)(p - line);
+    snprintf(out, outn, "Paired %.*s's key", n > 60 ? 60 : n, line);
+    *kind = UIT_GOOD;
+  } else if (starts(line, "pairing code wrong for ")) {
+    snprintf(out, outn, "Wrong pairing code from %s", line + 23);
+    *kind = UIT_WARN;
+  } else if (starts(line, "pairing: ")) {
+    snprintf(out, outn, "Pairing failed: %s", line + 9);
+    *kind = UIT_WARN;
+  } else if ((p = strstr(line, " logged in")) != NULL) {
     int n = (int)(p - line);
     snprintf(out, outn, "%.*s signed in", n > 60 ? 60 : n, line);
     *kind = UIT_GOOD;

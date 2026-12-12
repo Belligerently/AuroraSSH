@@ -95,7 +95,30 @@ $SSH 'mkdir -p /a/b/c' && $SSH 'echo some text > /a/b/c/f.txt' && $SSH 'cp /a/b/
 $SSH 'rm -r /a' >/dev/null 2>&1; [ ! -e "$T/root/a" ] && ok "rm -r" || bad "rm -r"
 $SSH 'rm -r /' >/dev/null 2>&1; [ -d "$T/root/notes" ] && ok "rm -r / refused" || bad "rm -r / refused"
 
+# Pairing: a second server with a code, and a keys file of its own. A new key
+# is added only with the right code, and then works without one.
+cp "$T/id.pub" "$T/keys2"
+PPORT=$((PORT + 1))
+"$BIN" -p "$PPORT" -r "$T/root" -k "$T/hostkey" -a "$T/keys2" -P 482915 2>"$T/pair.log" &
+SRV2=$!
+trap 'kill $SRV $SRV2 2>/dev/null; rm -rf "$T"' EXIT
+sleep 0.5
+echo "[127.0.0.1]:$PPORT $(cut -d' ' -f1,2 "$T/hostkey.pub")" >> "$T/known_hosts"
+printf '#!/bin/sh\necho 111111\n' > "$T/wrong"; printf '#!/bin/sh\necho 482915\n' > "$T/right"
+chmod +x "$T/wrong" "$T/right"
+POPTS="-F /dev/null -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$T/known_hosts -o LogLevel=ERROR -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=publickey,keyboard-interactive"
+out=$(SSH_ASKPASS="$T/wrong" SSH_ASKPASS_REQUIRE=force ssh $POPTS -p $PPORT -i "$T/other" stranger@127.0.0.1 'echo in' </dev/null 2>&1)
+! printf '%s' "$out" | grep -q '^in$' && ! grep -q stranger "$T/keys2" && ok "pairing: wrong code refused" || bad "pairing wrong code" "$out"
+out=$(SSH_ASKPASS="$T/right" SSH_ASKPASS_REQUIRE=force ssh $POPTS -p $PPORT -i "$T/other" stranger@127.0.0.1 'echo in' </dev/null 2>/dev/null)
+[ "$out" = "in" ] && grep -q "^ssh-ed25519 $(cut -d' ' -f2 "$T/other.pub") stranger@127.0.0.1 paired" "$T/keys2" &&
+  ok "pairing: right code signs in and saves the key" || bad "pairing right code" "$out
+$(cat "$T/keys2")"
+out=$(ssh $OPTS -p $PPORT -i "$T/other" stranger@127.0.0.1 'echo in' 2>&1)
+[ "$out" = "in" ] && ok "pairing: the paired key works on its own" || bad "paired key" "$out"
+out=$(SSH_ASKPASS="$T/right" SSH_ASKPASS_REQUIRE=force ssh $POPTS -p $PORT -i "$T/other" stranger@127.0.0.1 'echo in' </dev/null 2>&1)
+[ "$out" != "in" ] && ! grep -q stranger "$T/authorized_keys" && ok "no pairing without a code" || bad "pairing closed" "$out"
+
 echo
 echo "$pass passed, $fail failed"
-if [ $fail -ne 0 ]; then echo "--- server log ---"; tail -40 "$T/server.log"; fi
+if [ $fail -ne 0 ]; then echo "--- server log ---"; tail -40 "$T/server.log"; echo "--- pairing log ---"; tail -20 "$T/pair.log"; fi
 [ $fail -eq 0 ]

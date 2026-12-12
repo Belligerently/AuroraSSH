@@ -13,6 +13,8 @@ Nintendo 3DS, as a C SDK app. Connect from a computer with `ssh`, `sftp` or
   line editing and history when the client opens a terminal (`ssh host`), and
   runs one command for `ssh host 'ls /'`. AuroraOS apps can't run other
   programs, so these commands are all there is.
+- **Pairing:** a new computer adds its own key by typing a 6-digit code
+  shown on the 3DS, so there is no need to copy `authorized_keys` by hand.
 - **Security:** public-key logins only, from `authorized_keys`, and no
   passwords. Key exchange is `curve25519-sha256` with OpenSSH's strict-kex
   countermeasure against Terrapin. Host and user keys are `ssh-ed25519`, and
@@ -56,32 +58,45 @@ This gives you `build/AuroraSSH.bin`. Copy it to `SD:/Aurora/Apps/C/`.
 
 ## Setting it up
 
-1. Start AuroraSSH once from the Home Menu. It joins the saved Wi-Fi network,
+1. Start AuroraSSH from the Home Menu. It joins the saved Wi-Fi network,
    generates its host key, and creates its data folder
    `SD:/Aurora/Apps/C/AuroraSSH/`.
-2. Put your public key in `SD:/Aurora/Apps/C/AuroraSSH/authorized_keys`, one
-   `ssh-ed25519 AAAA...` line per key. If you don't have a key yet, run
-   `ssh-keygen -t ed25519`. RSA and ECDSA keys are skipped.
+2. If you don't have a key yet, run `ssh-keygen -t ed25519` on your computer
+   (RSA and ECDSA keys are skipped).
 3. Connect using the address shown on the top screen:
 
    ```sh
    ssh user@192.168.1.20
+   ```
+
+   The first time, compare the fingerprint `ssh` shows with the one on the
+   top screen. Any user name works; the key is what's checked.
+4. `ssh` asks for a pairing code. Type the 6 digits shown on the top screen.
+   Your key is saved, and from then on you sign in without a code:
+
+   ```sh
    sftp user@192.168.1.20
    scp photo.png user@192.168.1.20:/Pictures/
    ```
 
-   Any user name works; the key is what's checked. The first time, compare
-   the fingerprint `ssh` shows with the one on the top screen.
+### Pairing
+
+While no key is saved, pairing is on and the code stays on the top screen
+until the first key is added. To add another computer later, press **Y**:
+pairing stays on for 5 minutes (press Y again to stop it). Before it asks for
+the code, the server checks that the computer holds the private key it
+offers, so only that key can be paired. After three wrong codes a new one is
+shown. Paired keys are added to
+`SD:/Aurora/Apps/C/AuroraSSH/authorized_keys`, one `ssh-ed25519 AAAA...` line
+per key, and you can still edit that file by hand.
 
 On the console, the top screen shows how to connect, the host key, and the
-session: who is connected, for how long and the speed. While a file moves
-over SFTP it shows the file with a progress bar, how much has moved and the
-time left (an upload's size is not known ahead, so its bar slides); otherwise
-a graph of the last 24 seconds. The bottom screen lists what happens in plain
-words, each with an icon (sign-ins, downloads, uploads, commands), keeps the
-file moving now pinned at the top, and adds each finished file's size; the
-full log is in
-`SD:/Aurora/Apps/C/AuroraSSH/log.txt`. SELECT clears the list, START quits.
+session: who is connected, for how long, and a graph of the speed over the
+last 24 seconds. The bottom screen lists what happens in plain words, each
+with an icon (sign-ins, pairings, downloads, uploads, commands), with each
+finished file's size; the full log is in
+`SD:/Aurora/Apps/C/AuroraSSH/log.txt`. Y pairs, SELECT clears the list,
+START quits.
 
 ## Testing on a computer
 
@@ -94,6 +109,8 @@ make test
 against a temporary folder and checks:
 
 - running commands and their exit codes, and the interactive shell
+- pairing: a wrong code is refused, the right code saves the key, the saved
+  key then works on its own, and there is no pairing when it is off
 - that an unknown user key is refused, and that the client notices a changed
   host key
 - a 3 MB SFTP upload and download, compared byte for byte
@@ -111,7 +128,7 @@ ssh -p 2222 localhost
 
 ## Not done yet / not checked
 
-- **Works on an Old 3DS** (0.1.4, AuroraOS Beta 9): logins, the shell,
+- **Works on an Old 3DS** (0.1.5, AuroraOS Beta 9): logins, pairing, the shell,
   SFTP uploads and downloads, at about 100 KB/s both ways. The protocol code is also tested against OpenSSH on a Mac,
   including under AddressSanitizer/UBSan and a fuzz pass with garbage input.
 - **Update AuroraOS for fast downloads.** Before core 156 (AuroraOS Beta 8

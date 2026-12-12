@@ -20,6 +20,7 @@ enum {
   MSG_KEX_ECDH_INIT = 30, MSG_KEX_ECDH_REPLY = 31,
   MSG_USERAUTH_REQUEST = 50, MSG_USERAUTH_FAILURE = 51,
   MSG_USERAUTH_SUCCESS = 52, MSG_USERAUTH_PK_OK = 60,
+  MSG_USERAUTH_INFO_REQUEST = 60, MSG_USERAUTH_INFO_RESPONSE = 61,
   MSG_GLOBAL_REQUEST = 80, MSG_REQUEST_SUCCESS = 81, MSG_REQUEST_FAILURE = 82,
   MSG_CHANNEL_OPEN = 90, MSG_CHANNEL_OPEN_CONFIRMATION = 91,
   MSG_CHANNEL_OPEN_FAILURE = 92, MSG_CHANNEL_WINDOW_ADJUST = 93,
@@ -85,6 +86,11 @@ struct SshSession {
   int authed;
   int auth_fails;
   char user[64];
+  /* Pairing: a key the client proved it holds, waiting for the code. */
+  uint8_t pair_blob[64];
+  size_t pair_blob_n;
+  int pair_asked;  /* an INFO_REQUEST is out */
+  int pair_tries;
 
   Chan ch[CHANNELS];
 };
@@ -452,15 +458,105 @@ static int key_authorized(SshSession *s, const uint8_t *blob, size_t n, char *co
   return found;
 }
 
-static void auth_failure(SshSession *s, int counts) {
+static int pairing_open(const SshSession *s) {
+  return s->cfg->pair_code && s->cfg->pair_code[0];
+}
+
+/* Appends the key the client proved it holds to authorized_keys. */
+static int pair_save(SshSession *s, const char *user) {
+  char b64[96];
+  b64_encode(s->pair_blob, s->pair_blob_n, b64, 1);
+  FILE *f = fopen(s->cfg->authorized_keys, "a");
+  if (!f) return 0;
+  /* The comment names who paired it, from where. */
+  char who[80];
+  snprintf(who, sizeof(who), "%.40s@%.32s", user, s->peer);
+  char *colon = strrchr(who, ':');
+  if (colon) *colon = 0;
+  int ok = fprintf(f, "ssh-ed25519 %s %s paired\n", b64, who) > 0;
+  return fclose(f) == 0 && ok;
+}
+
+static void auth_reply(SshSession *s, const char *methods, int partial, int counts) {
   Buf b;
   buf_init(&b);
   buf_u8(&b, MSG_USERAUTH_FAILURE);
-  buf_cstr(&b, "publickey");
-  buf_bool(&b, 0);
+  buf_cstr(&b, methods);
+  buf_bool(&b, partial);
   send_and_free(s, &b);
   if (counts && ++s->auth_fails >= AUTH_MAX_FAILS)
     disconnect(s, DISC_NO_MORE_AUTH_METHODS, "too many failed logins");
+}
+
+static void auth_failure(SshSession *s, int counts) {
+  auth_reply(s, "publickey", 0, counts);
+}
+
+static void auth_success(SshSession *s, const char *user) {
+  s->authed = 1;
+  if (user != s->user) snprintf(s->user, sizeof(s->user), "%s", user);
+  Buf b;
+  buf_init(&b);
+  buf_u8(&b, MSG_USERAUTH_SUCCESS);
+  send_and_free(s, &b);
+}
+
+/* keyboard-interactive, used only for pairing: one prompt for the code. */
+static void pair_ask(SshSession *s) {
+  Buf b;
+  buf_init(&b);
+  buf_u8(&b, MSG_USERAUTH_INFO_REQUEST);
+  buf_cstr(&b, "Pair with AuroraSSH");
+  buf_cstr(&b, "Type the 6-digit code shown on your 3DS.");
+  buf_cstr(&b, "");
+  buf_u32(&b, 1);
+  buf_cstr(&b, "Pairing code: ");
+  buf_bool(&b, 1);
+  send_and_free(s, &b);
+  s->pair_asked = 1;
+}
+
+static void on_info_response(SshSession *s, const uint8_t *p, size_t n) {
+  if (s->authed || !s->pair_asked) {
+    disconnect(s, DISC_PROTOCOL_ERROR, "unexpected INFO_RESPONSE");
+    return;
+  }
+  s->pair_asked = 0;
+  Rd r;
+  rd_init(&r, p, n);
+  rd_u8(&r);
+  uint32_t k = rd_u32(&r);
+  size_t an = 0;
+  const uint8_t *a = k >= 1 ? rd_str(&r, &an) : NULL;
+  if (r.err) { disconnect(s, DISC_PROTOCOL_ERROR, "bad INFO_RESPONSE"); return; }
+  const SshHooks *h = &s->cfg->hooks;
+  /* The code is compared without stopping at the first difference. */
+  const char *code = pairing_open(s) ? s->cfg->pair_code : "";
+  size_t cn = strlen(code);
+  int ok = cn > 0 && a && an == cn;
+  unsigned diff = 0;
+  for (size_t i = 0; ok && i < cn; i++) diff |= (unsigned)(a[i] ^ (uint8_t)code[i]);
+  ok = ok && diff == 0;
+  if (ok && !pair_save(s, s->user)) {
+    slog(s, "pairing: cannot write %s", s->cfg->authorized_keys);
+    ok = 0;
+  }
+  if (h->paired) h->paired(h->ud, s->user, ok);
+  if (!ok) {
+    slog(s, "pairing code wrong for %s", s->user);
+    /* Three tries a session; the client asks again while it may. */
+    if (++s->pair_tries >= 3 || !pairing_open(s)) {
+      s->pair_blob_n = 0;
+      auth_reply(s, "publickey", 0, 1);
+    } else {
+      auth_reply(s, "keyboard-interactive", 1, 1);
+    }
+    return;
+  }
+  slog(s, "%s paired a new key", s->user);
+  s->pair_blob_n = 0;
+  auth_success(s, s->user);
+  slog(s, "%s logged in (key paired)", s->user);
 }
 
 static void on_userauth(SshSession *s, const uint8_t *p, size_t n) {
@@ -478,8 +574,14 @@ static void on_userauth(SshSession *s, const uint8_t *p, size_t n) {
     disconnect(s, DISC_SERVICE_NOT_AVAILABLE, "unknown service");
     return;
   }
+  if (!strcmp(method, "keyboard-interactive") && s->pair_blob_n && pairing_open(s) &&
+      !strcmp(user, s->user)) {
+    pair_ask(s);
+    return;
+  }
   if (strcmp(method, "publickey")) {
-    auth_failure(s, strcmp(method, "none") != 0);
+    if (s->pair_blob_n) auth_reply(s, "keyboard-interactive", 1, 0);
+    else auth_failure(s, strcmp(method, "none") != 0);
     return;
   }
 
@@ -502,7 +604,11 @@ static void on_userauth(SshSession *s, const uint8_t *p, size_t n) {
     return;
   }
   char comment[64] = "";
-  if (!key_authorized(s, blob, bn, comment, sizeof(comment))) {
+  int known = key_authorized(s, blob, bn, comment, sizeof(comment));
+  /* While pairing, an unknown key goes on: the client proves it holds the
+   * key, then is asked for the code. */
+  int pairing = !known && pairing_open(s) && bn <= sizeof(s->pair_blob);
+  if (!known && !pairing) {
     auth_failure(s, 1);
     return;
   }
@@ -540,12 +646,16 @@ static void on_userauth(SshSession *s, const uint8_t *p, size_t n) {
     auth_failure(s, 1);
     return;
   }
-  s->authed = 1;
-  snprintf(s->user, sizeof(s->user), "%s", user);
+  if (pairing) {
+    memcpy(s->pair_blob, blob, bn);
+    s->pair_blob_n = bn;
+    snprintf(s->user, sizeof(s->user), "%s", user);
+    slog(s, "%s has a new key: asking for the pairing code", user);
+    auth_reply(s, "keyboard-interactive", 1, 0);
+    return;
+  }
   slog(s, "%s logged in (key %s)", user, comment[0] ? comment : "unnamed");
-  buf_init(&b);
-  buf_u8(&b, MSG_USERAUTH_SUCCESS);
-  send_and_free(s, &b);
+  auth_success(s, user);
 }
 
 /* ---- channels ---- */
@@ -844,6 +954,7 @@ static void dispatch(SshSession *s, const uint8_t *p, size_t n, uint32_t seq) {
     return;
   }
   case MSG_USERAUTH_REQUEST: on_userauth(s, p, n); return;
+  case MSG_USERAUTH_INFO_RESPONSE: on_info_response(s, p, n); return;
   }
   if (t >= 80 && t <= 127 && !s->authed) {
     disconnect(s, DISC_PROTOCOL_ERROR, "not logged in");
@@ -1035,4 +1146,4 @@ void ssh_session_sent(SshSession *s, size_t n) { buf_consume(&s->out, n); }
 
 int ssh_session_done(const SshSession *s) { return s->over; }
 
-const char *ssh_session_user(const SshSession *s) { return s->user; }
+const char *ssh_session_user(const SshSession *s) { return s->authed ? s->user : ""; }

@@ -56,15 +56,16 @@ static int power(void *ud, int reboot) {
 int main(int argc, char **argv) {
   int port = 2222, once = 0;
   const char *root = "./sdroot", *keypath = "./ssh_host_ed25519_key",
-             *auth = "./authorized_keys";
+             *auth = "./authorized_keys", *pair = NULL;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "-r") && i + 1 < argc) root = argv[++i];
     else if (!strcmp(argv[i], "-k") && i + 1 < argc) keypath = argv[++i];
     else if (!strcmp(argv[i], "-a") && i + 1 < argc) auth = argv[++i];
     else if (!strcmp(argv[i], "-1")) once = 1;
+    else if (!strcmp(argv[i], "-P") && i + 1 < argc) pair = argv[++i];
     else {
-      fprintf(stderr, "usage: %s [-p port] [-r root] [-k hostkey] [-a authorized_keys] [-1]\n", argv[0]);
+      fprintf(stderr, "usage: %s [-p port] [-r root] [-k hostkey] [-a authorized_keys] [-P pairing-code] [-1]\n", argv[0]);
       return 2;
     }
   }
@@ -81,6 +82,7 @@ int main(int argc, char **argv) {
   }
   SshConfig cfg = {
       .hostkey = &hk, .authorized_keys = auth, .fs_root = root, .hostname = "pc-test",
+      .pair_code = pair,
       .hooks = {.log = log_line, .info = info, .power = power, .millis = millis,
                 .transfer = transfer},
   };

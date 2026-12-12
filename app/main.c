@@ -5,7 +5,8 @@
  * log is in log.txt. SELECT clears the list, START quits.
  *
  * Files, all in the app's data folder (SD:/Aurora/Apps/C/AuroraSSH/):
- *   authorized_keys        your public key(s), one ssh-ed25519 line each
+ *   authorized_keys        your public key(s), one ssh-ed25519 line each;
+ *                          pairing (Y, or on first use) adds them
  *   ssh_host_ed25519_key   the server's key, made on first start (keep private)
  *   ssh_host_ed25519_key.pub
  *   random.bin             carries randomness from one run to the next
@@ -83,6 +84,58 @@ static void applog(const char *fmt, ...) {
   vsnprintf(line, sizeof(line), fmt, ap);
   va_end(ap);
   log_line(NULL, line);
+}
+
+/* ---- pairing ---- */
+
+#define PAIR_MS (5u * 60u * 1000u) /* Y opens pairing for five minutes */
+static char g_pair[8];       /* the code, "" when pairing is closed */
+static uint32_t g_pair_until; /* when it closes; 0 for never (no keys yet) */
+static int g_pair_wrong;
+
+/* Whether authorized_keys holds at least one key. */
+static int have_keys(void) {
+  FILE *f = fopen(g_keys_path, "r");
+  if (!f) return 0;
+  char line[160];
+  int found = 0;
+  while (!found && fgets(line, sizeof(line), f))
+    if (line[0] != '#' && strstr(line, "ssh-ed25519 ")) found = 1;
+  fclose(f);
+  return found;
+}
+
+static void pair_new_code(void) {
+  uint8_t r[4];
+  rng_bytes(r, sizeof(r));
+  uint32_t v = ((uint32_t)r[0] << 24 | (uint32_t)r[1] << 16 | (uint32_t)r[2] << 8 | r[3]) % 1000000u;
+  snprintf(g_pair, sizeof(g_pair), "%06lu", (unsigned long)v);
+  g_pair_wrong = 0;
+}
+
+static void pair_open(uint32_t ms) {
+  pair_new_code();
+  g_pair_until = ms ? sys_millis() + ms : 0;
+  if (ms) applog("Pairing on for %lu minutes", (unsigned long)(ms / 60000u));
+  else applog("Pairing on until the first key is added");
+}
+
+static void pair_close(const char *why) {
+  if (!g_pair[0]) return;
+  g_pair[0] = 0;
+  applog("Pairing off: %s", why);
+}
+
+static void paired(void *ud, const char *user, int ok) {
+  (void)ud;
+  (void)user;
+  if (ok) {
+    pair_close("a key was added");
+  } else if (++g_pair_wrong >= 3) {
+    /* A guesser gets three tries a code. */
+    pair_new_code();
+    applog("Three wrong pairing codes: a new code is shown");
+  }
 }
 
 static void transfer(void *ud, int dir, const char *path, uint64_t done,
@@ -190,6 +243,7 @@ int main(void) {
 
   snprintf(g_hostkey_path, sizeof(g_hostkey_path), "%s/ssh_host_ed25519_key", app_dir());
   snprintf(g_keys_path, sizeof(g_keys_path), "%s/authorized_keys", app_dir());
+  /* Pairing codes come from the generator, so seed it first (above). */
   if (!fs_exists(g_hostkey_path)) {
     ui_state(UI_STARTING, "Making the host key");
     ui_frame(0);
@@ -198,12 +252,7 @@ int main(void) {
   if (hostkey_load_or_create(&g_hk, g_hostkey_path)) fatal("Cannot read or save the host key");
   applog("Host key %s", g_hk.fingerprint);
   ui_fingerprint(g_hk.fingerprint);
-  ui_keys_missing(!fs_exists(g_keys_path));
-  if (!fs_exists(g_keys_path)) {
-    applog("No authorized_keys yet. Copy your");
-    applog("~/.ssh/id_ed25519.pub to");
-    applog("%s", g_keys_path);
-  }
+  ui_keys_missing(!have_keys());
 
   net_on_wait(wait_screen);
   if (!net_connect()) {
@@ -225,8 +274,9 @@ int main(void) {
       .authorized_keys = g_keys_path,
       .fs_root = "",
       .hostname = sys_is_new3ds() ? "n3ds" : "o3ds",
+      .pair_code = g_pair,
       .hooks = {.log = log_line, .info = info, .power = power, .millis = millis,
-                .transfer = transfer},
+                .transfer = transfer, .paired = paired},
   };
 
   int ls = socket(AF_INET, SOCK_STREAM, 0);
@@ -242,6 +292,7 @@ int main(void) {
   }
   fcntl(ls, F_SETFL, O_NONBLOCK);
   applog("Listening on port %d", PORT);
+  if (!have_keys()) pair_open(0);
 
   int fd = -1, eof = 0;
   SshSession *s = NULL;
@@ -254,6 +305,12 @@ int main(void) {
     uint32_t keys = hid_keys_down();
     if (keys & KEY_START) app_quit();
     if (keys & KEY_SELECT) ui_clear_activity();
+    if (keys & KEY_Y) {
+      if (g_pair[0]) pair_close("turned off");
+      else pair_open(PAIR_MS);
+    }
+    if (g_pair[0] && g_pair_until && (int32_t)(sys_millis() - g_pair_until) >= 0)
+      pair_close("time is up");
     int busy = 0;
 
     if (fd < 0) {
@@ -333,9 +390,13 @@ int main(void) {
       /* Someone may add authorized_keys from the SD card or a session. */
       if (sys_millis() - keys_check >= 2000u) {
         keys_check = sys_millis();
-        ui_keys_missing(!fs_exists(g_keys_path));
+        int have = have_keys();
+        ui_keys_missing(!have);
+        if (!have && !g_pair[0]) pair_open(0);
+        else if (have && g_pair[0] && !g_pair_until) pair_close("a key was added");
       }
     }
+    ui_pairing(g_pair, g_pair[0] && g_pair_until ? (g_pair_until - sys_millis()) / 1000u + 1u : 0u);
     ui_frame(busy);
   }
 
