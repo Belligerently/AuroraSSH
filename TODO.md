@@ -1,37 +1,21 @@
 # To do
 
-## 0.2.x (by 0.2.5 at the latest)
+## Done in 0.1.6
 
-- [ ] **Reopening AuroraSSH accepts no connections.** Leave AuroraSSH to run
-  another app, then open AuroraSSH again: it looks ready, but connections
-  never complete. The Mac's `ssh` and `sftp` time out, a ping says "host is
-  down" or "no route to host". It only works again after the 3DS is powered
-  off and on, so that AuroraSSH starts fresh. First seen on 2026-12-11 after
-  an app (Sb3) ran out of memory and stopped with an error.
+- [x] **Reopening AuroraSSH accepted no connections.** AuroraSSH now leaves
+  the Wi-Fi network when it quits (`wifi_leave` in `app/main.c`), so the next
+  app joins from the start, which resets the Wi-Fi chip. Tested 2026-12-12 on
+  an Old 3DS with Beta 9: open AuroraSSH, quit, open and quit AuroraFetch,
+  open AuroraSSH again, and it answers.
 
-  What is known (2026-12-12, AuroraOS Beta 9):
-  - No crash is needed. Open AuroraSSH (it works), quit it with START, open
-    AuroraFetch and quit it, open AuroraSSH again: broken.
-  - **The 3DS still receives but sends nothing.** AuroraSSH lists
-    "Connection from" the Mac, so the Mac's SYN arrives and `accept()`
-    returns, but no SYN-ACK and no ping reply ever reach the Mac. The 3DS
-    keeps its address (192.168.1.113 here) and its MAC.
-  - So the fault is below AuroraSSH, in AuroraOS's Wi-Fi on the ARM11 core
-    (`src/os/WiFi11.c`), which stays joined between apps
-    (`WIFI_OPT_STAY`). The next app's `net_connect()` sees the session as
-    fine and does not join again.
-  - Ruled out from the code: apps not cleaning up (`exit()`, a Rust panic and
-    HOME all close sockets in `app_leave`), and the chip's send credits
-    running out (`wifi_session_check` ends the session after 2 s with none,
-    and the next app joins again).
-  - One loose end: a watcher on the Mac saw the 3DS answer again about a
-    minute later. It may have been restarted in between; check whether it
-    recovers by itself, and how long that takes.
+  What was found: the 3DS still received (AuroraSSH listed "Connection from"
+  the Mac) but sent nothing, so no SYN-ACK and no ping reply ever came back.
+  The fault is in AuroraOS's Wi-Fi on the ARM11 core, which stays joined
+  between apps; the next app's `net_connect()` saw the session as fine and
+  did not join again. Apps already close their sockets on exit, and running
+  out of send credits already ends the session, so it is neither of those.
 
-  Next, while it is broken: on the 3DS, quit AuroraSSH and in the Terminal
-  run `systemctl status wifi` (the "Chip:" line has the send credits and
-  failed bus commands, "Lost:" how the last session ended), then
-  `ping <router>` and `ping <computer>`. If the 3DS cannot ping out either,
-  sending is dead for every app, and the fix belongs in AuroraOS (a PR to
-  TeamAuroraOS/AuroraOS), with AuroraSSH at most joining again when nothing
-  connects.
+  Not covered: another app crashing with the network up. If that ever leaves
+  AuroraSSH unreachable, AuroraSSH could also leave and join again when it
+  starts on a network an earlier app left joined. The cause itself belongs in
+  AuroraOS (TeamAuroraOS/AuroraOS).

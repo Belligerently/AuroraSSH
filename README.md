@@ -55,6 +55,8 @@ make app AURORA=/path/to/AuroraOS
 ```
 
 This gives you `build/AuroraSSH.bin`. Copy it to `SD:/Aurora/Apps/C/`.
+AuroraSSH uses a few of AuroraOS's own headers (its `include/` folder) to
+leave the Wi-Fi network when it quits, which the SDK has no call for.
 
 ## Setting it up
 
@@ -128,7 +130,7 @@ ssh -p 2222 localhost
 
 ## Not done yet / not checked
 
-- **Works on an Old 3DS** (0.1.5, AuroraOS Beta 9): logins, pairing, the shell,
+- **Works on an Old 3DS** (0.1.6, AuroraOS Beta 9): logins, pairing, the shell,
   SFTP uploads and downloads, at about 100 KB/s both ways. The protocol code is also tested against OpenSSH on a Mac,
   including under AddressSanitizer/UBSan and a fuzz pass with garbage input.
 - **Update AuroraOS for fast downloads.** Before core 156 (AuroraOS Beta 8
@@ -137,6 +139,13 @@ ssh -p 2222 localhost
   fixed by [#59](https://github.com/TeamAuroraOS/AuroraOS/pull/59)). On those
   cores AuroraSSH still sends 440 bytes at a time, so downloads from the 3DS
   run at about 7 KB/s; on core 156 and later it sends whole.
+- **Leaves Wi-Fi when it quits.** AuroraOS keeps the network joined from one
+  app to the next, and on what an earlier run left the 3DS could end up
+  taking packets in but sending none, so AuroraSSH looked ready but nothing
+  could connect until the console was restarted. Since 0.1.6 AuroraSSH leaves
+  the network as it quits (START, HOME or an error), and the next app joins
+  from the start. Another app that crashes with the network up is not
+  covered; restart the console if AuroraSSH stops answering after one.
 - **AuroraOS socket support:** the AuroraOS README says the sockets have only
   been tested on a PC so far. Listening needs ARM11 core 127 or later.
 - **Speed:** the app runs on the ARM9 (134 MHz), so a login takes a noticeable

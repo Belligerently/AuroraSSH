@@ -21,7 +21,8 @@ AURORA ?= ../AuroraOS
 app:
 	@mkdir -p build
 	python3 $(AURORA)/sdk/aurcc.py build app src third_party/monocypher \
-	  -I src -I third_party/monocypher -D crypto_wipe=assh_crypto_wipe \
+	  -I src -I third_party/monocypher -I $(AURORA)/include \
+	  -D crypto_wipe=assh_crypto_wipe \
 	  -o build/AuroraSSH.bin
 	python3 tools/mkicon.py embed build/AuroraSSH.bin
 

@@ -19,7 +19,7 @@
 #include "buf.h"
 #include "util.h"
 
-#define AURORA_SSHD_VERSION "0.1.5"
+#define AURORA_SSHD_VERSION "0.1.6"
 
 enum { SSH_XFER_DOWN = 1, SSH_XFER_UP = 2 };
 enum { SSH_XFER_MOVING = 0, SSH_XFER_DONE = 1, SSH_XFER_CUT = 2 };

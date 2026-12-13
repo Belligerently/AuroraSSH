@@ -29,6 +29,11 @@
 #include "ssh.h"
 #include "ui.h"
 
+/* AuroraOS's own headers (its include/ folder), for the ARM11 core's command
+ * block: the SDK has no call that leaves the Wi-Fi network. */
+#include <audio.h>
+#include <wifi.h>
+
 #define PORT 22
 static char g_keys_path[256], g_hostkey_path[256];
 static int g_power; /* 1 reboot, 2 power off, after the session */
@@ -232,6 +237,46 @@ static void fatal(const char *what) {
   exit(1);
 }
 
+/* Leaves the Wi-Fi network as AuroraSSH quits, by START, HOME or an error.
+ * AuroraOS keeps the network joined from one app to the next, and opening
+ * AuroraSSH again on what an earlier run left could leave the 3DS taking
+ * packets in but sending none until it was turned off (TODO.md). Leaving
+ * means the next app to use the network joins from the start, which resets
+ * the Wi-Fi chip. The SDK has no call for it, so this posts WIFI_NETOP_LEAVE
+ * to the core the way the SDK's own calls post theirs (AuroraOS's
+ * src/os/AppNet.c, net_op). The core has had it since Beta 7. */
+extern void os_cache_sync(void);
+extern void gpu_wait_idle(void);
+extern int appnet_launched(void);
+
+static int core_idle(AudioCtrl *c, uint32_t max_ms) {
+  uint32_t t0 = sys_millis();
+  for (;;) {
+    os_cache_sync();
+    if (c->ack_seq == c->cmd_seq) return 1;
+    if (sys_millis() - t0 > max_ms) return 0;
+  }
+}
+
+static void wifi_leave(void) {
+  AudioCtrl *c = (AudioCtrl *)AUDIO_CTRL_ADDR;
+  WifiNetIo *io = (WifiNetIo *)WIFI_NET_ADDR;
+  os_cache_sync();
+  if (!appnet_launched() || c->magic != AUDIO_MAGIC) return;
+  /* The block holds one command, and a GPU present may still be in it. */
+  gpu_wait_idle();
+  if (!core_idle(c, 3000)) return;
+  io->timeout_ms = 1000;
+  io->status = WIFI_NETS_NOLINK;
+  c->cmd = AUDIO_CMD_WIFI_NET;
+  c->arg0 = WIFI_NETOP_LEAVE;
+  os_cache_sync();
+  c->cmd_seq = c->cmd_seq + 1;
+  os_cache_sync();
+  /* The core asks the chip to disconnect and waits up to a second for it. */
+  core_idle(c, 4000);
+}
+
 /* ---- main ---- */
 
 int main(void) {
@@ -261,6 +306,7 @@ int main(void) {
     fatal(why);
   }
   net_on_wait(NULL);
+  atexit(wifi_leave);
   applog("On the network as %s", net_address());
   {
     uint32_t core = appnet_core_version();
